@@ -1,0 +1,27 @@
+export const PILLARS = ['FUNDS','AUTHORITY','INTEREST','NEED','TIMING'];
+
+export function groupChecklist(items) {
+  const grouped = {};
+  for (const pillar of PILLARS) grouped[pillar] = { primary: [], secondary: [] };
+  for (const item of items) {
+    grouped[item.pillar][item.section].push(item);
+  }
+  return grouped;
+}
+
+export function pillarScore(items) {
+  const p = items.primary.filter(i => i.checked).length;
+  const s = items.secondary.filter(i => i.checked).length;
+  return Math.round(((p + s * 0.25) / (8 + 12 * 0.25)) * 8 * 10) / 10;
+}
+
+export function totalScore(grouped) {
+  return Math.round(PILLARS.reduce((sum,p)=>sum+pillarScore(grouped[p]),0)*10)/10;
+}
+
+export function dealLabel(score) {
+  if (score >= 35) return 'Hot Deal';
+  if (score >= 28) return 'Qualified';
+  if (score >= 20) return 'Early';
+  return 'Unqualified';
+}

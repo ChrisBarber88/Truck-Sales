@@ -1,0 +1,25 @@
+import { Router } from 'express';
+import pool from '../lib/db.js';
+import { requireAuth } from '../middleware/auth.js';
+
+const router = Router();
+router.use(requireAuth);
+
+router.put('/:id', async (req, res) => {
+  const { checked, note, red_flag } = req.body;
+  const q = await pool.query(
+    `UPDATE prospect_checklist pc
+     SET checked = COALESCE($1, pc.checked),
+         note = COALESCE($2, pc.note),
+         red_flag = COALESCE($3, pc.red_flag),
+         updated_at = NOW()
+     FROM prospects p
+     WHERE pc.id=$4 AND pc.prospect_id=p.id AND p.owner_id=$5
+     RETURNING pc.*`,
+    [checked, note, red_flag, req.params.id, req.user.id]
+  );
+  if (!q.rows[0]) return res.status(404).json({ error: 'Not found' });
+  res.json(q.rows[0]);
+});
+
+export default router;

@@ -1,0 +1,74 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import pool from '../lib/db.js';
+import { requireAuth } from '../middleware/auth.js';
+import { seedChecklist } from '../lib/faintTemplates.js';
+
+const router = Router();
+router.use(requireAuth);
+
+router.get('/', async (req, res) => {
+  const { rows } = await pool.query(`
+    SELECT p.*,
+      COALESCE(SUM(CASE WHEN pc.checked AND pc.section='primary' THEN 1 WHEN pc.checked AND pc.section='secondary' THEN 0.25 ELSE 0 END),0) AS raw_score
+    FROM prospects p
+    LEFT JOIN prospect_checklist pc ON pc.prospect_id=p.id
+    WHERE p.owner_id=$1
+    GROUP BY p.id
+    ORDER BY p.updated_at DESC`, [req.user.id]);
+  const normalized = rows.map(r => ({ ...r, total_score: Math.round(((Number(r.raw_score) / 11) * 40) * 10) / 10 }));
+  res.json(normalized);
+});
+
+router.get('/:id', async (req, res) => {
+  const { rows } = await pool.query('SELECT * FROM prospects WHERE id=$1 AND owner_id=$2', [req.params.id, req.user.id]);
+  if (!rows[0]) return res.status(404).json({ error: 'Not found' });
+  const checklist = await pool.query('SELECT * FROM prospect_checklist WHERE prospect_id=$1 ORDER BY pillar, section, id', [req.params.id]);
+  res.json({ ...rows[0], checklist: checklist.rows });
+});
+
+router.post('/', async (req, res) => {
+  const schema = z.object({ business_name: z.string().min(1), contact_name: z.string().default(''), stage: z.string().default('Lead'), priority: z.string().default('Medium') });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid input' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      'INSERT INTO prospects(owner_id,business_name,contact_name,stage,priority) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+      [req.user.id, parsed.data.business_name, parsed.data.contact_name, parsed.data.stage, parsed.data.priority]
+    );
+    const prospect = rows[0];
+    const items = seedChecklist();
+    for (const item of items) {
+      await client.query('INSERT INTO prospect_checklist(prospect_id,pillar,section,item_text,checked,note,red_flag) VALUES ($1,$2,$3,$4,$5,$6,$7)', [prospect.id, item.pillar, item.section, item.text, item.checked, item.note, item.redFlag]);
+    }
+    await client.query('COMMIT');
+    res.status(201).json(prospect);
+  } catch (e) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: 'Create failed' });
+  } finally {
+    client.release();
+  }
+});
+
+router.put('/:id', async (req, res) => {
+  const allowed = ['business_name','contact_name','role','location','industry','operation_type','stage','priority','summary','current_trucks','application','close_trigger','last_interaction','next_action','next_action_date','assigned_to','ai_notes','gut_feel'];
+  const updates = Object.entries(req.body).filter(([k]) => allowed.includes(k));
+  if (!updates.length) return res.status(400).json({ error: 'No valid fields' });
+  const setClause = updates.map(([k], i) => `${k}=$${i + 1}`).join(', ');
+  const values = updates.map(([, v]) => v);
+  values.push(req.params.id, req.user.id);
+  const { rows } = await pool.query(`UPDATE prospects SET ${setClause}, updated_at=NOW() WHERE id=$${updates.length + 1} AND owner_id=$${updates.length + 2} RETURNING *`, values);
+  if (!rows[0]) return res.status(404).json({ error: 'Not found' });
+  res.json(rows[0]);
+});
+
+router.delete('/:id', async (req, res) => {
+  const { rowCount } = await pool.query('DELETE FROM prospects WHERE id=$1 AND owner_id=$2', [req.params.id, req.user.id]);
+  if (!rowCount) return res.status(404).json({ error: 'Not found' });
+  res.json({ ok: true });
+});
+
+export default router;
